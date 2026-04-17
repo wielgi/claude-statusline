@@ -1,0 +1,36 @@
+{
+  "name": "@wielgi/claude-statusline",
+  "version": "0.1.0",
+  "description": "Rich statusline for Claude Code with context/5h/weekly rate limits, burn-rate projections, git info, and effort-level badge.",
+  "keywords": [
+    "claude-code",
+    "statusline",
+    "cli",
+    "rate-limit"
+  ],
+  "license": "MIT",
+  "author": "wielgi <wielgi88@gmail.com>",
+  "homepage": "https://github.com/wielgi/claude-statusline#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wielgi/claude-statusline.git"
+  },
+  "bugs": {
+    "url": "https://github.com/wielgi/claude-statusline/issues"
+  },
+  "bin": {
+    "claude-statusline": "bin/cli.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
