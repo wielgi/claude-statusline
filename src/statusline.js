@@ -355,6 +355,7 @@ async function render() {
   const transcript = input.transcript_path || '';
   const modelName = (input.model && input.model.display_name) || '';
   const modelId = (input.model && input.model.id) || '';
+  const ccVersion = input.version || '';
   const cwd = (input.workspace && input.workspace.current_dir) || input.cwd || '';
 
   let ctxMax = 200_000;
@@ -441,7 +442,8 @@ async function render() {
   if (modelName) {
     const cleanName = modelName.replace(/\s*\(1M context\)\s*/i, '').trim();
     const effort = readEffortLevel(transcript);
-    line1Parts.push(`\u{1F916} ${cleanName}${effortBadge(effort)}`);
+    const versionPart = ccVersion ? ` ${dim}v${ccVersion}${reset}` : '';
+    line1Parts.push(`\u{1F916} ${cleanName}${versionPart}${effortBadge(effort)}`);
   }
   line1Parts.push(ctxPart, fivePart);
   if (wkPart) line1Parts.push(wkPart);
