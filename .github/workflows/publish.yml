@@ -1,0 +1,61 @@
+name: Publish to npm
+
+# Every push to main publishes the package:
+# - version in package.json not on npm yet (you bumped it by hand, e.g. a minor/major) → publish it as is;
+# - already on npm → bump the patch version, publish, then commit the bump and tag it.
+# Auth: npm trusted publishing (OIDC) — no token in the repo. Configure once on npmjs.com:
+# package settings → Trusted publisher → GitHub Actions, wielgi/claude-statusline, workflow publish.yml.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: write # release commit and tag
+  id-token: write # npm trusted publishing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Pick version
+        id: version
+        run: |
+          name=$(node -p "require('./package.json').name")
+          current=$(node -p "require('./package.json').version")
+          if npm view "$name@$current" version >/dev/null 2>&1; then
+            npm version patch --no-git-tag-version >/dev/null
+            echo "bumped=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        run: npm publish
+
+      - name: Commit and tag the release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUMPED: ${{ steps.version.outputs.bumped }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$BUMPED" = "true" ]; then
+            git commit -am "chore: release v$VERSION"
+            git push origin HEAD:main
+          fi
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
