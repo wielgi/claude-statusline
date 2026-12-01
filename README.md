@@ -55,6 +55,13 @@ usage outside working hours reduces what is left, but does not raise the pace â€
 claude-statusline chart            # writes ~/.claude/statusline/chart.html and opens it
 ```
 
+## Releasing
+
+Every push to `main` publishes to npm (`.github/workflows/publish.yml`). If the version in
+`package.json` is not on npm yet, it is published as is â€” bump it yourself for a minor or major
+release. Otherwise the workflow bumps the patch version, publishes, then commits the bump and tags it.
+Auth is npm trusted publishing (OIDC), configured once on npmjs.com for this repository and workflow.
+
 ## Uninstall
 
 ```bash
