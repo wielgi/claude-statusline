@@ -45,6 +45,12 @@ reading (every 5 min or when the % changes) to `~/.claude/statusline/limits.csv`
 terminals and worktrees on the machine; the statusline shows the freshest percentage seen by any of them. The forecast uses the last 24 h of those readings (falls back to the
 average since the window started), so it reflects the current pace across all terminals.
 
+By default the weekly forecast runs on wall-clock time: six hours of work in the morning are
+projected through nights and weekends, which overstates the burn. Set your working hours
+(`CLAUDE_STATUSLINE_ACTIVE_HOURS`, `CLAUDE_STATUSLINE_ACTIVE_DAYS`) and both the pace and the time
+left until reset are counted in working hours only. The forecast assumes you use Claude only then:
+usage outside working hours reduces what is left, but does not raise the pace — it cannot be predicted.
+
 ```bash
 claude-statusline chart            # writes ~/.claude/statusline/chart.html and opens it
 ```
@@ -84,6 +90,8 @@ estimate (from local transcripts) is used only when the input has no
 | `CLAUDE_STATUSLINE_MARGIN` | `20` | Warning (yellow) when the forecast at reset exceeds `100 − margin × share of window left` (min 2): 20 points right after reset, ~3 a day before it. |
 | `CLAUDE_STATUSLINE_TIPS` | on | `0` = hide the 💡 tip line. |
 | `CLAUDE_STATUSLINE_LANG` | system | `pl` / `en`. |
+| `CLAUDE_STATUSLINE_ACTIVE_HOURS` | off (24/7) | Working hours for the weekly forecast, local time, e.g. `8-16` or `8:30-17`. |
+| `CLAUDE_STATUSLINE_ACTIVE_DAYS` | `1-7` | Working days with `ACTIVE_HOURS` (1 = Mon … 7 = Sun), e.g. `1-5` or `1-5,7`. |
 | `CLAUDE_STATUSLINE_DIR` | `~/.claude/statusline` | Where the readings log and chart are written. |
 | `CLAUDE_STATUSLINE_ESTIMATE` | off | `1` = estimate 5h / weekly usage from transcripts when Claude Code sends no `rate_limits`. |
 | `CLAUDE_WEEKLY_ACTIVE_FACTOR` | `0.857` (6/7) | Projection multiplier for weekly burn-rate. Lower = assume less active time. `0.36` ≈ 10h × 6 days of real coding. |
