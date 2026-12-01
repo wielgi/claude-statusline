@@ -268,8 +268,12 @@ function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
 
   // Tempo: z historii odczytów wszystkich terminali (ostatnie 24 h, min. 6 h danych),
   // inaczej średnia od początku okna. Bez harmonogramu czas zegarowy — z nocami i przerwami,
-  // tak jak będzie dalej; z harmonogramem — tylko godziny pracy, po obu stronach „teraz”.
-  const rate = recentRate(samples, nowMs, pct, durationMs, sched) ?? pct / spanMs(windowStart, nowMs, sched);
+  // tak jak będzie dalej. Z harmonogramem prognoza zakłada pracę wyłącznie w godzinach pracy:
+  // tempo to przyrost w godzinach pracy ÷ czas pracy, a zużycie poza nimi tylko pomniejsza limit
+  // (jest już w `pct`) — nie podbija tempa, bo nie da się przewidzieć, czy się powtórzy.
+  const offHours = sched && samples ? splitIncrease(samples, windowStart, nowMs, pct, sched).other : 0;
+  const rate = recentRate(samples, nowMs, pct, durationMs, sched)
+    ?? Math.max(0, pct - offHours) / spanMs(windowStart, nowMs, sched);
   const projected = pct + rate * activeLeft;
   const parts = [];
   let color;
@@ -317,15 +321,42 @@ function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
   return { color, text: parts.join(' · '), status, headroom, projected, exhaustAt };
 }
 
-/** Tempo (% / ms) z odczytów z ostatnich 24 h; null, gdy historia krótsza niż 6 h. */
+/**
+ * Tempo (% / ms) z odczytów z ostatnich 24 h; null, gdy historia krótsza niż 6 h
+ * (z harmonogramem: niż 6 h pracy — np. w poniedziałek rano zostaje średnia z tygodnia).
+ */
 function recentRate(samples, nowMs, pct, durationMs, sched) {
   if (!samples || !samples.length) return null;
   const span = durationMs >= DAY ? DAY : durationMs / 2;
   const minSpan = durationMs >= DAY ? 6 * HOUR : 30 * 60 * 1000;
   const from = samples.find((s) => s[0] >= nowMs - span);
-  if (!from || nowMs - from[0] < minSpan) return null;
+  if (!from) return null;
+  if (!sched) return nowMs - from[0] < minSpan ? null : Math.max(0, pct - from[1]) / (nowMs - from[0]);
   const active = spanMs(from[0], nowMs, sched);
-  return active > 0 ? Math.max(0, pct - from[1]) / active : null;
+  if (active < minSpan) return null;
+  return splitIncrease(samples, from[0], nowMs, pct, sched).active / active;
+}
+
+/**
+ * Przyrost % od `fromMs` do teraz rozdzielony na godziny pracy i resztę. Przyrost między dwoma
+ * odczytami dzielimy proporcjonalnie do tego, ile czasu między nimi przypada na godziny pracy.
+ */
+function splitIncrease(samples, fromMs, nowMs, pct, sched) {
+  const pts = samples.filter((s) => s[0] >= fromMs && s[0] <= nowMs);
+  const last = pts[pts.length - 1];
+  if (last && pct > last[1]) pts.push([nowMs, pct]);
+  let active = 0;
+  let other = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [t0, p0] = pts[i - 1];
+    const [t1, p1] = pts[i];
+    const d = Math.max(0, p1 - p0);
+    if (!d) continue;
+    const share = t1 > t0 ? spanMs(t0, t1, sched) / (t1 - t0) : 1;
+    active += d * share;
+    other += d * (1 - share);
+  }
+  return { active, other };
 }
 
 function shortDuration(ms) {

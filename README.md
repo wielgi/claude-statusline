@@ -48,7 +48,8 @@ average since the window started), so it reflects the current pace across all te
 By default the weekly forecast runs on wall-clock time: six hours of work in the morning are
 projected through nights and weekends, which overstates the burn. Set your working hours
 (`CLAUDE_STATUSLINE_ACTIVE_HOURS`, `CLAUDE_STATUSLINE_ACTIVE_DAYS`) and both the pace and the time
-left until reset are counted in working hours only; usage outside them still counts towards the pace.
+left until reset are counted in working hours only. The forecast assumes you use Claude only then:
+usage outside working hours reduces what is left, but does not raise the pace — it cannot be predicted.
 
 ```bash
 claude-statusline chart            # writes ~/.claude/statusline/chart.html and opens it
