@@ -178,6 +178,78 @@ function envNumber(name, def) {
   return Number.isFinite(n) ? n : def;
 }
 
+// --- godziny pracy -----------------------------------------------------------------
+// Bez nich prognoza tygodniowa liczy czas zegarowy: 6 h pracy z rana rozciąga na noce i weekend
+// i straszy, że limit skończy się dzień przed resetem. Z nimi tempo i czas do resetu liczą się
+// wyłącznie w godzinach pracy (czas lokalny).
+
+/** "8", "8:30" → ms od północy; null przy błędzie. */
+function parseClock(s) {
+  const m = /^(\d{1,2})(?::(\d{2}))?$/.exec(String(s).trim());
+  if (!m) return null;
+  const h = +m[1];
+  const min = +(m[2] || 0);
+  if (h > 24 || min > 59 || h * HOUR + min * 60000 > DAY) return null;
+  return h * HOUR + min * 60000;
+}
+
+/** `CLAUDE_STATUSLINE_ACTIVE_HOURS` = "8-16", `CLAUDE_STATUSLINE_ACTIVE_DAYS` = "1-5" (1 = pon … 7 = nd). */
+function parseActiveSchedule(hoursEnv, daysEnv) {
+  const hm = /^\s*([\d:]+)\s*-\s*([\d:]+)\s*$/.exec(hoursEnv || '');
+  if (!hm) return null;
+  const start = parseClock(hm[1]);
+  const end = parseClock(hm[2]);
+  if (start == null || end == null || end <= start) return null;
+  const days = new Set();
+  for (const part of String(daysEnv || '1-7').split(',')) {
+    const r = /^\s*([1-7])\s*(?:-\s*([1-7]))?\s*$/.exec(part);
+    if (!r) continue;
+    for (let d = +r[1]; d <= +(r[2] || r[1]); d++) days.add(d % 7); // getDay(): 0 = niedziela
+  }
+  return days.size ? { start, end, days } : null;
+}
+
+const ACTIVE = parseActiveSchedule(process.env.CLAUDE_STATUSLINE_ACTIVE_HOURS, process.env.CLAUDE_STATUSLINE_ACTIVE_DAYS);
+
+/** Przedziały godzin pracy przecinające [fromMs, toMs]. */
+function activeIntervals(fromMs, toMs, sched) {
+  const out = [];
+  const d = new Date(fromMs);
+  d.setHours(0, 0, 0, 0);
+  for (; d.getTime() < toMs; d.setDate(d.getDate() + 1)) {
+    if (!sched.days.has(d.getDay())) continue;
+    const a = Math.max(fromMs, atClock(d, sched.start));
+    const b = Math.min(toMs, atClock(d, sched.end));
+    if (b > a) out.push([a, b]);
+  }
+  return out;
+}
+
+function atClock(day, ms) {
+  const t = new Date(day);
+  t.setHours(Math.floor(ms / HOUR), Math.round((ms % HOUR) / 60000), 0, 0);
+  return t.getTime();
+}
+
+/** Czas między dwiema chwilami: zegarowy albo — z harmonogramem — tylko w godzinach pracy. */
+function spanMs(fromMs, toMs, sched) {
+  if (toMs <= fromMs) return 0;
+  if (!sched) return toMs - fromMs;
+  return activeIntervals(fromMs, toMs, sched).reduce((sum, [a, b]) => sum + b - a, 0);
+}
+
+/** Chwila, w której od `fromMs` upłynie `needMs` czasu (w godzinach pracy, gdy jest harmonogram). */
+function addSpan(fromMs, needMs, sched) {
+  if (!sched) return fromMs + needMs;
+  let rest = needMs;
+  for (let from = fromMs; ; from += 7 * DAY) {
+    for (const [a, b] of activeIntervals(from, from + 7 * DAY, sched)) {
+      if (b - a >= rest) return a + rest;
+      rest -= b - a;
+    }
+  }
+}
+
 /**
  * @returns {{ color: 'red'|'yellow'|'green'|null, text: string, status: string, headroom: number|null }}
  */
@@ -188,18 +260,25 @@ function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
   if (!durationMs || left <= 0) return { color: null, text: '', status: 'none', headroom: null };
   if (elapsed < minElapsed || pct <= 0) return { color: null, text: T.early, status: 'early', headroom: null };
 
+  // Godziny pracy tylko dla okna tygodniowego (5 h to i tak jedna sesja) i tylko, gdy od początku
+  // okna jakieś już były — inaczej zużycie poza godzinami nie miałoby w czym się zmieścić.
+  const windowStart = resetsAtMs - durationMs;
+  const sched = durationMs >= DAY && ACTIVE && spanMs(windowStart, nowMs, ACTIVE) > 0 ? ACTIVE : null;
+  const activeLeft = spanMs(nowMs, resetsAtMs, sched);
+
   // Tempo: z historii odczytów wszystkich terminali (ostatnie 24 h, min. 6 h danych),
-  // inaczej średnia od początku okna. Czas zegarowy — z nocami i przerwami, tak jak będzie dalej.
-  const rate = recentRate(samples, nowMs, pct, durationMs) ?? pct / elapsed;
-  const projected = pct + rate * left;
+  // inaczej średnia od początku okna. Bez harmonogramu czas zegarowy — z nocami i przerwami,
+  // tak jak będzie dalej; z harmonogramem — tylko godziny pracy, po obu stronach „teraz”.
+  const rate = recentRate(samples, nowMs, pct, durationMs, sched) ?? pct / spanMs(windowStart, nowMs, sched);
+  const projected = pct + rate * activeLeft;
   const parts = [];
   let color;
   let status;
-  const allowed = (100 - pct) / left;
-  const headroom = rate > 0 ? allowed / rate : null;
+  const allowed = activeLeft > 0 ? (100 - pct) / activeLeft : null;
+  const headroom = rate > 0 && allowed != null ? allowed / rate : null;
+  const exhaustAt = projected > 100 ? addSpan(nowMs, (100 - pct) / rate, sched) : null;
 
   if (projected > 100) {
-    const exhaustAt = nowMs + (100 - pct) / rate;
     parts.push(T.runsOut(fmtWhen(exhaustAt), shortDuration(resetsAtMs - exhaustAt)));
     parts.push(T.slow);
     color = 'red';
@@ -224,23 +303,29 @@ function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
     const windowStartedToday = resetsAtMs - durationMs >= startOfToday(nowMs);
     const base = beforeToday ? beforeToday[1] : windowStartedToday ? 0 : null;
     if (base != null) {
-      const daysLeft = Math.max(1, (resetsAtMs - dayStart) / DAY);
+      // Z harmonogramem: dni do resetu = godziny pracy do resetu ÷ godziny pracy dzisiaj
+      // (dzień wolny liczy się zegarowo — budżet na dzień wolny nie ma sensu).
+      const todayActive = sched ? spanMs(startOfToday(nowMs), startOfToday(nowMs) + DAY, sched) : 0;
+      const daysLeft = Math.max(1, todayActive > 0
+        ? spanMs(dayStart, resetsAtMs, sched) / todayActive
+        : (resetsAtMs - dayStart) / DAY);
       const budget = (100 - base) / daysLeft;
       parts.push(T.today(round1(Math.max(0, pct - base)), round1(budget)));
     }
   }
 
-  return { color, text: parts.join(' · '), status, headroom, projected, exhaustAt: projected > 100 ? nowMs + (100 - pct) / rate : null };
+  return { color, text: parts.join(' · '), status, headroom, projected, exhaustAt };
 }
 
 /** Tempo (% / ms) z odczytów z ostatnich 24 h; null, gdy historia krótsza niż 6 h. */
-function recentRate(samples, nowMs, pct, durationMs) {
+function recentRate(samples, nowMs, pct, durationMs, sched) {
   if (!samples || !samples.length) return null;
   const span = durationMs >= DAY ? DAY : durationMs / 2;
   const minSpan = durationMs >= DAY ? 6 * HOUR : 30 * 60 * 1000;
   const from = samples.find((s) => s[0] >= nowMs - span);
   if (!from || nowMs - from[0] < minSpan) return null;
-  return Math.max(0, pct - from[1]) / (nowMs - from[0]);
+  const active = spanMs(from[0], nowMs, sched);
+  return active > 0 ? Math.max(0, pct - from[1]) / active : null;
 }
 
 function shortDuration(ms) {
