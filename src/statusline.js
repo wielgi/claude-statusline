@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execSync } = require('child_process');
+const advisor = require('./advisor');
 
 const FIVE_H = 5 * 60 * 60 * 1000;
 const SEVEN_D = 7 * 24 * 60 * 60 * 1000;
@@ -348,6 +349,109 @@ function effortBadge(effort) {
   return ` ${c}(${effort})${reset}`;
 }
 
+// Okna limitów, które Claude Code może przysłać w `rate_limits`. Nieznane klucze też są
+// pokazywane (etykieta z nazwy klucza), żeby nowy limit pojawił się bez wydania pakietu.
+const LIMIT_WINDOWS = {
+  five_hour: { icon: '⏰', label: '5h', durationMs: FIVE_H },
+  seven_day: { icon: '\u{1F4C5}', label: 'wk', durationMs: SEVEN_D },
+  seven_day_opus: { icon: '\u{1F4C5}', label: 'wk opus', durationMs: SEVEN_D },
+  seven_day_sonnet: { icon: '\u{1F4C5}', label: 'wk sonnet', durationMs: SEVEN_D },
+};
+
+function windowSpec(key) {
+  if (LIMIT_WINDOWS[key]) return LIMIT_WINDOWS[key];
+  const durationMs = /five_hour/.test(key) ? FIVE_H : /seven_day/.test(key) ? SEVEN_D : null;
+  return { icon: '⏳', label: key.replace(/_/g, ' '), durationMs };
+}
+
+function limitSegment(spec, pct, tokensOrPct, budget, elapsed, left) {
+  const { reset, dim, green } = ANSI;
+  const weekly = spec.durationMs === SEVEN_D;
+  const c =
+    (spec.durationMs
+      ? burnColor(tokensOrPct, budget, elapsed, left, weekly
+          ? {
+              activeFactor: envFloat('CLAUDE_WEEKLY_ACTIVE_FACTOR', 6 / 7),
+              minElapsedMs: DAY,
+              redMarginMs: DAY,
+              orangeMarginMs: 8 * 60 * 60 * 1000,
+            }
+          : { activeFactor: 1, minElapsedMs: 30 * 60 * 1000 })
+      : null) || green;
+  const resets = left != null ? ` ${dim}resets ${fmtDuration(left)}${reset}` : '';
+  return `${c}${spec.icon} ${spec.label} ${bar(pct)} ${pct}%${reset}${resets}`;
+}
+
+const COLOR = { red: ANSI.red, yellow: ANSI.yellow, green: ANSI.green };
+
+/** Zwraca segmenty limitów; `forecasts` zbiera prognozy (klucz okna → wynik) dla podpowiedzi. */
+function renderRateLimits(rateLimits, nowMs, forecasts = {}, meta = {}) {
+  const parts = [];
+  if (rateLimits && typeof rateLimits === 'object') {
+    // Claude Code podaje limity sam — pokazujemy dokładnie te, które przysłał (5h zniknął z planów).
+    const windows = Object.entries(rateLimits)
+      .filter(([, w]) => w && typeof w.used_percentage === 'number')
+      .map(([key, w]) => ({ key, spec: windowSpec(key), w }))
+      .sort((a, b) => (a.spec.durationMs || Infinity) - (b.spec.durationMs || Infinity));
+    const history = advisor.loadHistory();
+    for (const { key, spec, w } of windows) {
+      let pct = Math.min(999, Math.round(w.used_percentage));
+      const resetsAtMs = w.resets_at ? w.resets_at * 1000 : null;
+      const left = resetsAtMs != null ? resetsAtMs - nowMs : null;
+      if (resetsAtMs == null || !spec.durationMs) {
+        parts.push(limitSegment(spec, pct, pct, 100, 0, left));
+        continue;
+      }
+      const samples = advisor.recordSample(history, key, resetsAtMs, spec.durationMs, nowMs, w.used_percentage, meta);
+      // Ten terminal mógł dawno nie pytać API — najświeższy procent bywa w odczytach innych terminali.
+      const freshest = samples.reduce((m, s) => Math.max(m, s[1]), w.used_percentage);
+      pct = Math.min(999, Math.round(freshest));
+      const fc = advisor.forecastWindow({ pct: freshest, resetsAtMs, durationMs: spec.durationMs, nowMs, samples });
+      forecasts[key] = fc;
+      const c = COLOR[fc.color] || ANSI.green;
+      const { reset, dim } = ANSI;
+      const tail = fc.text ? ` ${dim}→${reset} ${fc.color ? c : dim}${fc.text}${reset}` : '';
+      parts.push(
+        `${c}${spec.icon} ${spec.label} ${bar(pct)} ${pct}%${reset} ${dim}${advisor.T.resets} ${fmtDuration(left)}${reset}${tail}`
+      );
+    }
+    advisor.saveHistory(history);
+    return parts;
+  }
+
+  // Brak `rate_limits` (starszy Claude Code, logowanie kluczem API): szacunek z transkryptów,
+  // tylko na życzenie — przy obecnych planach budżety tokenów to zgadywanie.
+  if (process.env.CLAUDE_STATUSLINE_ESTIMATE !== '1') return parts;
+  const stats = getStatsCached();
+  if (!stats) return parts;
+  if (stats.fiveH) {
+    const offsetMin = envInt('CLAUDE_5H_RESET_OFFSET_MINUTES', 0);
+    const left = stats.fiveH.winEnd - stats.now + offsetMin * 60_000;
+    const budget = envInt('CLAUDE_5H_BUDGET_TOKENS', 190_000_000);
+    const pct = Math.min(999, Math.round((stats.fiveH.tokens * 100) / budget));
+    parts.push(limitSegment(LIMIT_WINDOWS.five_hour, pct, stats.fiveH.tokens, budget, stats.now - stats.fiveH.winStart, left));
+  }
+  if (stats.weekly && stats.weekly.resetAt) {
+    const left = stats.weekly.resetAt - stats.now;
+    const budget = envInt('CLAUDE_WEEKLY_BUDGET_TOKENS', 1_000_000_000);
+    const pct = Math.min(999, Math.round((stats.weekly.tokens * 100) / budget));
+    parts.push(limitSegment(LIMIT_WINDOWS.seven_day, pct, stats.weekly.tokens, budget, SEVEN_D - left, left));
+  }
+  return parts;
+}
+
+// Cache promptu: ile zostało do wygaśnięcia (po nim kolejna wiadomość płaci pełny kontekst).
+function renderPromptCache(pc, nowMs) {
+  if (!pc || !pc.caching_observed) return '';
+  const { reset, dim, yellow } = ANSI;
+  if (pc.warm === false) return `${yellow}❄ ${advisor.T.cacheCold}${reset}`;
+  if (!pc.expires_at) return '';
+  const left = pc.expires_at * 1000 - nowMs;
+  if (left <= 0) return `${yellow}❄ ${advisor.T.cacheCold}${reset}`;
+  const c = left < 5 * 60 * 1000 ? yellow : dim;
+  return `${c}\u{1F4BE} ${fmtDuration(left)}${reset}`;
+}
+
 async function render() {
   let input = {};
   try { input = JSON.parse(await readStdin()); } catch {}
@@ -359,14 +463,20 @@ async function render() {
   const cwd = (input.workspace && input.workspace.current_dir) || input.cwd || '';
 
   let ctxMax = 200_000;
-  if (/\[?1m\]?/i.test(modelId) || /1M/.test(modelName)) ctxMax = 1_000_000;
+  if (input.context_window && input.context_window.context_window_size > 0) {
+    ctxMax = input.context_window.context_window_size;
+  } else if (/\[?1m\]?/i.test(modelId) || /1M/.test(modelName)) {
+    ctxMax = 1_000_000;
+  }
 
   const { reset, dim, green } = ANSI;
 
   let ctxPart = `${dim}\u{1F9E0} -${reset}`;
   if (input.context_window && typeof input.context_window.used_percentage === 'number') {
     const pct = Math.min(999, Math.round(input.context_window.used_percentage));
-    ctxPart = `${colorForCtx(pct)}\u{1F9E0} ${pct}%${reset}`;
+    const tok = input.context_window.total_input_tokens;
+    const tokPart = tok ? ` ${dim}${advisor.fmtTokens(tok)}${reset}` : '';
+    ctxPart = `${colorForCtx(pct)}\u{1F9E0} ${pct}%${reset}${tokPart}`;
   } else {
     const usage = findLastUsage(transcript);
     if (usage) {
@@ -377,76 +487,25 @@ async function render() {
   }
 
   const nowMs = Date.now();
-  const rl = input.rate_limits || {};
-
-  let fivePart = `${dim}\u23F0 5h: idle${reset}`;
-  if (rl.five_hour && typeof rl.five_hour.used_percentage === 'number' && rl.five_hour.resets_at) {
-    const pct = Math.min(999, Math.round(rl.five_hour.used_percentage));
-    const resetMs = rl.five_hour.resets_at * 1000;
-    const left = resetMs - nowMs;
-    const elapsed = FIVE_H - left;
-    const c = burnColor(pct, 100, elapsed, left, {
-      activeFactor: 1,
-      minElapsedMs: 30 * 60 * 1000,
-    }) || green;
-    fivePart = `${c}\u23F0 5h ${bar(pct)} ${pct}%${reset} ${dim}resets ${fmtDuration(left)}${reset}`;
-  } else {
-    const stats = getStatsCached();
-    if (stats && stats.fiveH) {
-      const offsetMin = envInt('CLAUDE_5H_RESET_OFFSET_MINUTES', 0);
-      const left = stats.fiveH.winEnd - stats.now + offsetMin * 60_000;
-      const elapsed = stats.now - stats.fiveH.winStart;
-      const budget = envInt('CLAUDE_5H_BUDGET_TOKENS', 190_000_000);
-      const pct = Math.min(999, Math.round((stats.fiveH.tokens * 100) / budget));
-      const c = burnColor(stats.fiveH.tokens, budget, elapsed, left, {
-        activeFactor: 1,
-        minElapsedMs: 30 * 60 * 1000,
-      }) || green;
-      fivePart = `${c}\u23F0 5h ${bar(pct)} ${pct}%${reset} ${dim}resets ${fmtDuration(left)}${reset}`;
-    }
-  }
-
-  const activeFactor = envFloat('CLAUDE_WEEKLY_ACTIVE_FACTOR', 6 / 7);
-  let wkPart = '';
-  if (rl.seven_day && typeof rl.seven_day.used_percentage === 'number' && rl.seven_day.resets_at) {
-    const pct = Math.min(999, Math.round(rl.seven_day.used_percentage));
-    const resetMs = rl.seven_day.resets_at * 1000;
-    const left = resetMs - nowMs;
-    const elapsed = SEVEN_D - left;
-    const c = burnColor(pct, 100, elapsed, left, {
-      activeFactor,
-      minElapsedMs: DAY,
-      redMarginMs: DAY,
-      orangeMarginMs: 8 * 60 * 60 * 1000,
-    }) || green;
-    wkPart = `${c}\u{1F4C5} wk ${bar(pct)} ${pct}%${reset} ${dim}resets ${fmtDuration(left)}${reset}`;
-  } else {
-    const stats = getStatsCached();
-    if (stats && stats.weekly && stats.weekly.resetAt) {
-      const left = stats.weekly.resetAt - stats.now;
-      const elapsed = SEVEN_D - left;
-      const budget = envInt('CLAUDE_WEEKLY_BUDGET_TOKENS', 1_000_000_000);
-      const pct = Math.min(999, Math.round((stats.weekly.tokens * 100) / budget));
-      const c = burnColor(stats.weekly.tokens, budget, elapsed, left, {
-        activeFactor,
-        minElapsedMs: DAY,
-        redMarginMs: DAY,
-        orangeMarginMs: 8 * 60 * 60 * 1000,
-      }) || green;
-      wkPart = `${c}\u{1F4C5} wk ${bar(pct)} ${pct}%${reset} ${dim}resets ${fmtDuration(left)}${reset}`;
-    }
-  }
+  const forecasts = {};
+  const limitParts = renderRateLimits(input.rate_limits, nowMs, forecasts, {
+    sessionId: input.session_id,
+    model: modelId,
+    contextTokens: input.context_window && input.context_window.total_input_tokens,
+  });
 
   const sep = ` ${dim}|${reset} `;
   const line1Parts = [];
   if (modelName) {
     const cleanName = modelName.replace(/\s*\(1M context\)\s*/i, '').trim();
-    const effort = readEffortLevel(transcript);
+    const effort = (input.effort && input.effort.level) || readEffortLevel(transcript);
     const versionPart = ccVersion ? ` ${dim}v${ccVersion}${reset}` : '';
-    line1Parts.push(`\u{1F916} ${cleanName}${versionPart}${effortBadge(effort)}`);
+    const fast = input.fast_mode === true ? ` ${ANSI.yellow}\u26A1fast${reset}` : '';
+    line1Parts.push(`\u{1F916} ${cleanName}${versionPart}${effortBadge(effort)}${fast}`);
   }
-  line1Parts.push(ctxPart, fivePart);
-  if (wkPart) line1Parts.push(wkPart);
+  line1Parts.push(ctxPart);
+  const cachePart = renderPromptCache(input.prompt_cache, nowMs);
+  if (cachePart) line1Parts.push(cachePart);
 
   const git = getGitInfo(cwd);
   const line2Parts = [];
@@ -459,9 +518,16 @@ async function render() {
     line2Parts.push(`\u{1F33F} ${git.branch}${diff}`);
   }
 
-  const line1 = line1Parts.join(sep);
-  const line2 = line2Parts.join(sep);
-  process.stdout.write(line1 + (line2 ? '\n' + line2 : '') + '\n');
+  const lines = [line1Parts.join(sep)];
+  if (limitParts.length) lines.push(limitParts.join(sep));
+  if (line2Parts.length) lines.push(line2Parts.join(sep));
+
+  if (process.env.CLAUDE_STATUSLINE_TIPS !== '0') {
+    const weekly = forecasts.seven_day || Object.values(forecasts).find((f) => f.status !== 'none');
+    const tip = advisor.pickTip({ input, nowMs, weekly });
+    if (tip) lines.push(`${COLOR[tip.color] || dim}\u{1F4A1} ${tip.text}${reset}`);
+  }
+  process.stdout.write(lines.join('\n') + '\n');
 }
 
 module.exports = { render };

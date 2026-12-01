@@ -70,6 +70,7 @@ function showHelp() {
     'Usage:',
     '  claude-statusline init       Wire into ~/.claude/settings.json',
     '  claude-statusline uninstall  Remove from ~/.claude/settings.json',
+    '  claude-statusline chart      Open a chart of logged limit usage (--no-open: just write it)',
     '  claude-statusline --version  Show version',
     '',
     'Normally invoked by Claude Code with stdin piped in. Run `init` once',
@@ -89,6 +90,8 @@ if (arg === 'init') {
   doInit();
 } else if (arg === 'uninstall') {
   doUninstall();
+} else if (arg === 'chart') {
+  require('../src/chart').runChart({ open: !process.argv.includes('--no-open') });
 } else if (arg === '--version' || arg === '-v') {
   showVersion();
 } else if (arg === '--help' || arg === '-h') {

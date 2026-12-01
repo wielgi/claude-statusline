@@ -1,7 +1,7 @@
 {
   "name": "@wielgi/claude-statusline",
-  "version": "0.1.1",
-  "description": "Rich statusline for Claude Code with context/5h/weekly rate limits, burn-rate projections, git info, and effort-level badge.",
+  "version": "0.3.0",
+  "description": "Rich statusline for Claude Code with rate limits reported by Claude Code, burn-rate projections, git info, and effort-level badge.",
   "keywords": [
     "claude-code",
     "statusline",

@@ -1,14 +1,21 @@
 # @wielgi/claude-statusline
 
-Rich two-line statusline for [Claude Code](https://www.anthropic.com/claude-code) with:
+Rich statusline for [Claude Code](https://www.anthropic.com/claude-code) with:
 
-- 🤖 model + effort-level badge (including `/effort max` session override)
+- 🤖 model + Claude Code version + effort-level badge (+ ⚡fast when fast mode is on)
 - 🧠 context window usage
-- ⏰ 5-hour rate limit bar with burn-rate projection
-- 📅 weekly rate limit bar with burn-rate projection
+- 📅 rate limit bars with burn-rate projection — exactly the windows Claude Code reports
+  in `rate_limits` (today: weekly; ⏰ 5h is shown again automatically if it comes back)
+- 🔮 forecast for each limit: % at reset or when it runs out, today's usage vs. daily budget,
+  plus "room for more agents" / "slow down" hints
+- 💾 prompt-cache time left before it expires (❄ cache cold when it has)
+- 💡 one tip at a time: cache about to expire / expired, why the cache was lost, large context,
+  limit running out early
+- 📈 `claude-statusline chart` — HTML chart of logged usage (week over week + daily bars)
 - 🌳 worktree / 🌿 git branch with `+N -M` diff stats
 
-Reads official `rate_limits` and `context_window` data from Claude Code's input JSON when available — no manual token-budget calibration needed.
+Reads official `rate_limits`, `context_window`, `effort` and `prompt_cache` data from Claude Code's
+input JSON — no manual token-budget calibration needed. Limits Claude Code doesn't report are not shown.
 
 ## Install
 
@@ -30,6 +37,18 @@ Then open a new Claude Code session (or run `/reload`).
 }
 ```
 
+## Forecast and chart
+
+The weekly percentage comes from Anthropic's servers, so it is the same in every terminal and
+already includes usage from all your sessions and machines. Every running statusline logs a
+reading (every 5 min or when the % changes) to `~/.claude/statusline/limits.csv` — shared by all
+terminals and worktrees on the machine; the statusline shows the freshest percentage seen by any of them. The forecast uses the last 24 h of those readings (falls back to the
+average since the window started), so it reflects the current pace across all terminals.
+
+```bash
+claude-statusline chart            # writes ~/.claude/statusline/chart.html and opens it
+```
+
 ## Uninstall
 
 ```bash
@@ -40,28 +59,33 @@ pnpm remove -g @wielgi/claude-statusline
 ## Output
 
 ```
-🤖 Opus 4.7 (high) | 🧠 18% | ⏰ 5h █████░░░░░░░ 38% resets 1h06m | 📅 wk █░░░░░░░░░░░ 5% resets 6d20h
+🤖 Opus 5.5 v2.1.333 (high) | 🧠 31% 311k | 💾 52m
+📅 wk ██████░░░░░░ 51% resets 2d22h → ~87% at reset · today 9% of 16%
 🌳 my-repo | 🌿 feat/new-thing +42 -7
+💡 Cache expires in 3m — finish the thread now; after a break ~311k tokens are re-read.
 ```
 
 ### Colors
 
 - **Context** (🧠): green <50%, yellow 50-80%, red ≥80%
-- **5h / weekly**: green by default. Turns yellow / red only when the burn-rate projection shows tokens will run out before the reset:
-  - yellow = exhaust 30–60min early (5h) / 8–24h early (weekly)
-  - red = exhaust >60min early (5h) / >24h early (weekly)
+- **Limits**: from the forecast — green = enough headroom, yellow = forecast closer to 100% than the safety margin (20 points right after reset, shrinking to 2 near it), red = runs out before reset
 - **Effort badge**:
   - `(low)` amber, `(medium)` green, `(high)` blue, `(xhigh)` purple, `(max)` animated rainbow
 
 ## Configuration (optional env in `settings.json` → `env`)
 
-Most users don't need any of these — Claude Code now ships accurate
-`rate_limits` and `context_window` in the statusline input, so calibration
-is automatic. The env vars below only affect the fallback path and the
-burn-rate projection.
+Most users don't need any of these — Claude Code ships accurate
+`rate_limits` and `context_window` in the statusline input. The token-based
+estimate (from local transcripts) is used only when the input has no
+`rate_limits` at all and you opt in with `CLAUDE_STATUSLINE_ESTIMATE=1`.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
+| `CLAUDE_STATUSLINE_MARGIN` | `20` | Warning (yellow) when the forecast at reset exceeds `100 − margin × share of window left` (min 2): 20 points right after reset, ~3 a day before it. |
+| `CLAUDE_STATUSLINE_TIPS` | on | `0` = hide the 💡 tip line. |
+| `CLAUDE_STATUSLINE_LANG` | system | `pl` / `en`. |
+| `CLAUDE_STATUSLINE_DIR` | `~/.claude/statusline` | Where the readings log and chart are written. |
+| `CLAUDE_STATUSLINE_ESTIMATE` | off | `1` = estimate 5h / weekly usage from transcripts when Claude Code sends no `rate_limits`. |
 | `CLAUDE_WEEKLY_ACTIVE_FACTOR` | `0.857` (6/7) | Projection multiplier for weekly burn-rate. Lower = assume less active time. `0.36` ≈ 10h × 6 days of real coding. |
 | `CLAUDE_5H_BUDGET_TOKENS` | `190_000_000` | Fallback 5h budget when `rate_limits` isn't in the input. |
 | `CLAUDE_WEEKLY_BUDGET_TOKENS` | `1_000_000_000` | Fallback weekly budget. |
