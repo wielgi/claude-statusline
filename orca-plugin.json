@@ -3,16 +3,23 @@
   "execution": "trusted-worker",
   "id": "claude-limit-forecast",
   "name": "Claude limit forecast",
-  "version": "0.5.0",
-  "description": "Weekly Claude limit in the status bar with a forecast for reset day: current pace, counted only in your working hours.",
+  "version": "0.6.0",
+  "description": "Weekly Claude limit in the status bar with a forecast for reset day (current pace, counted only in your working hours), plus context size and prompt-cache countdown of the session in the active worktree, with a tip on saving tokens.",
   "author": { "name": "wielgi" },
   "repository": "https://github.com/wielgi/claude-statusline",
   "license": "MIT",
   "engines": { "orca": ">=1.4.248" },
   "main": "orca/worker.mjs",
-  "capabilities": [{ "kind": "settings:own" }],
+  "capabilities": [{ "kind": "settings:own" }, { "kind": "workspace:read" }],
   "contributes": {
     "statusBarItems": [
+      {
+        "id": "session",
+        "text": "…",
+        "icon": "layers",
+        "tooltip": "Claude context in this worktree",
+        "command": "refresh"
+      },
       {
         "id": "weekly",
         "text": "…",
@@ -22,7 +29,24 @@
       }
     ],
     "commands": [{ "id": "refresh", "title": "Claude limit: refresh forecast" }],
+    "events": [{ "on": "workspace.changed" }, { "on": "workspace.created" }, { "on": "workspace.removed" }],
     "settings": [
+      {
+        "key": "showSession",
+        "title": "Show context of the active worktree",
+        "description": "Second status bar item: context size and prompt-cache countdown of the newest Claude session in the focused worktree, with a tip on saving tokens in the tooltip.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "contextWindow",
+        "title": "Context window (tokens)",
+        "description": "0 = per model, as recorded by the claude-statusline terminal statusline; until it has seen the model only the token count is shown.",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 10000000
+      },
       {
         "key": "activeHours",
         "title": "Working hours",

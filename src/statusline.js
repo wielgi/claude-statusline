@@ -465,6 +465,7 @@ async function render() {
   let ctxMax = 200_000;
   if (input.context_window && input.context_window.context_window_size > 0) {
     ctxMax = input.context_window.context_window_size;
+    advisor.rememberContextWindow(modelId, ctxMax);
   } else if (/\[?1m\]?/i.test(modelId) || /1M/.test(modelName)) {
     ctxMax = 1_000_000;
   }

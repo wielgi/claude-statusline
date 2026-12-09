@@ -15,6 +15,8 @@ const DAY = 24 * HOUR;
 const DATA_DIR = process.env.CLAUDE_STATUSLINE_DIR || path.join(os.homedir(), '.claude', 'statusline');
 const HISTORY_FILE = path.join(DATA_DIR, 'limits-state.json');
 const LOG_FILE = path.join(DATA_DIR, 'limits.csv');
+// Rozmiar okna kontekstu per model — zna go tylko wejście statusline; wtyczka Orca czyta go stąd.
+const CONTEXT_WINDOWS_FILE = path.join(DATA_DIR, 'context-windows.json');
 const LOG_HEADER = 'timestamp,window,used_percentage,resets_at,session_id,model,context_tokens\n';
 const SAMPLE_EVERY_MS = 5 * 60 * 1000;
 
@@ -125,6 +127,25 @@ function saveHistory(h) {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(HISTORY_FILE, JSON.stringify(h));
+  } catch {}
+}
+
+// --- rozmiar okna kontekstu per model ---------------------------------------------
+
+function loadContextWindows() {
+  try { return JSON.parse(fs.readFileSync(CONTEXT_WINDOWS_FILE, 'utf8')) || {}; } catch { return {}; }
+}
+
+/** Zapisuje rozmiar okna dla modelu (id bez sufiksu `[1m]`), tylko gdy się zmienił. */
+function rememberContextWindow(modelId, size) {
+  if (!modelId || !(size > 0)) return;
+  const key = String(modelId).replace(/\[1m\]$/i, '');
+  const known = loadContextWindows();
+  if (known[key] === size) return;
+  known[key] = size;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(CONTEXT_WINDOWS_FILE, JSON.stringify(known, null, 2));
   } catch {}
 }
 
@@ -386,7 +407,7 @@ function shortDuration(ms) {
 
 // --- podpowiedzi -----------------------------------------------------------------
 
-function explainMiss(cause) {
+function explainMiss(cause, T) {
   const c = String(cause || '').toLowerCase();
   if (/model|effort|thinking/.test(c)) return T.miss.model;
   if (/ttl|expir|idle|timeout/.test(c)) return T.miss.ttl;
@@ -396,8 +417,12 @@ function explainMiss(cause) {
   return cause;
 }
 
-/** Jedna, najważniejsza podpowiedź — albo pusty string. */
-function pickTip({ input, nowMs, weekly }) {
+/**
+ * Jedna, najważniejsza podpowiedź — albo null. `input` ma kształt wejścia statusline
+ * (`prompt_cache`, `context_window`); `lang` nadpisuje język z env (wtyczka Orca).
+ */
+function pickTip({ input, nowMs, weekly, lang }) {
+  const T = TEXTS[lang] || TEXTS[LANG];
   const pc = input.prompt_cache || {};
   const cw = input.context_window || {};
   const ctxTokens = pc.recache_tokens_if_cold || cw.total_input_tokens || 0;
@@ -414,7 +439,7 @@ function pickTip({ input, nowMs, weekly }) {
     }
     const missAt = pc.last_miss_at ? (pc.last_miss_at > 1e12 ? pc.last_miss_at : pc.last_miss_at * 1000) : null;
     if (pc.last_miss_cause && missAt && nowMs - missAt < 10 * 60 * 1000) {
-      return { color: 'yellow', text: T.tipMiss(explainMiss(pc.last_miss_cause)) };
+      return { color: 'yellow', text: T.tipMiss(explainMiss(pc.last_miss_cause, T)) };
     }
   }
 
@@ -436,6 +461,8 @@ module.exports = {
   shortDuration,
   round1,
   fmtTokens,
+  loadContextWindows,
+  rememberContextWindow,
   loadHistory,
   saveHistory,
   recordSample,

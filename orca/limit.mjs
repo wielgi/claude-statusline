@@ -102,8 +102,12 @@ export async function fetchUsage({ configDir, nowMs = Date.now(), fetchImpl = fe
       headers: { Authorization: `Bearer ${oauth.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20' },
       signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) return { ok: false, reason: `http-${res.status}` };
-    return { ok: true, data: await res.json() };
+    if (!res.ok) {
+      // `Retry-After` w sekundach — worker nie pyta wcześniej (429 przy zbyt częstych zapytaniach).
+      const retryAfterMs = (parseInt(res.headers.get('retry-after') || '', 10) || 0) * 1000;
+      return { ok: false, reason: `http-${res.status}`, retryAfterMs };
+    }
+    return { ok: true, data: await res.json(), fetchedAt: nowMs };
   } catch {
     return { ok: false, reason: 'network' };
   }
@@ -115,7 +119,7 @@ function percentOf(w) {
   return typeof p === 'number' && Number.isFinite(p) ? p : null;
 }
 
-function langOf(setting) {
+export function langOf(setting) {
   return setting === 'pl' || setting === 'en' ? setting : advisor.LANG;
 }
 
@@ -160,6 +164,7 @@ export function buildStatus({ usage, settings = {}, nowMs = Date.now() }) {
     // API podaje np. 06:59:59.73 — do pełnej minuty, tak jak `resets_at` w statusline.
     resetsAtMs = Math.round(Date.parse(week.resets_at) / 60_000) * 60_000;
     source = 'api';
+    readAt = usage.fetchedAt || nowMs;
   }
 
   let samples;
@@ -231,5 +236,6 @@ export function buildStatus({ usage, settings = {}, nowMs = Date.now() }) {
     // Orca rysuje dymek jako zwykły tekst bez zachowania nowych linii — sekcje rozdziela kreska.
     tooltip: clip(lines.join(' | '), TOOLTIP_MAX),
     source,
+    forecast: fc,
   };
 }

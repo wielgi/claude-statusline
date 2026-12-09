@@ -63,6 +63,16 @@ The same forecast in [Orca](https://github.com/stablyai/orca)'s status bar — e
 yellow / red as above (warning / error icon when yellow / red). Hover for the reset time, the current
 warning threshold, working hours and the source of the reading. Pressing it refreshes.
 
+Left of it, a second item follows the focused worktree: `context 309k (31%) · cache 48m` — context size of the
+newest Claude session there (terminal or Orca chat, read from its transcript in `~/.claude/projects`)
+and time until its prompt cache expires (`cache cold` once it has). The tooltip starts with one tip on
+saving tokens, the same as the statusline's 💡 line: cache about to expire / expired, why the cache was
+lost, large context, limit running out early. Green / yellow / red by context (< 50% / < 80% / more),
+raised to yellow when a tip warns. Hidden when the worktree has no session from the last 12 hours.
+The context %, like the statusline's, needs the model's window size: the terminal statusline records
+it in `~/.claude/statusline/context-windows.json` the first time it sees the model (or set it in the
+plugin's settings); until then only tokens are shown.
+
 ```bash
 orca plugin install wielgi/claude-statusline        # prints what it asks for and the --approve command
 orca plugin dev load /path/to/claude-statusline     # or from a local clone, while developing
@@ -70,6 +80,7 @@ orca plugin dev load /path/to/claude-statusline     # or from a local clone, whi
 
 The plugin runs its own Node code (Orca's `trusted-worker`), so Orca asks you to approve it. Settings →
 Plugins → Claude limit forecast: working hours (`8-16`), working days (`1-5`), safety margin, language,
+context item on / off, context window size,
 refresh interval, Claude config folder.
 
 The repository root is the plugin (`orca-plugin.json`, worker in `orca/`); it is not part of the npm
@@ -85,6 +96,8 @@ endpoint Claude Code and Orca use for their own usage displays.
 
 - **Not a documented public API.** Its shape or access may change without notice; the plugin then
   falls back to the last reading the statusline logged, and shows why in the tooltip.
+- **Asked sparingly.** At most once a minute (every few minutes on schedule); after `429 Too Many
+  Requests` it waits `Retry-After`, at least 10 minutes, and shows the last reading meanwhile.
 - **Read-only.** The plugin never refreshes the token: a refresh issues a new token pair and would log
   Claude Code out. When the token has expired it waits until Claude Code refreshes it.
 - **The token stays local.** It is sent only to `api.anthropic.com`; nothing else leaves your machine.
