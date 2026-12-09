@@ -3,14 +3,31 @@
   "execution": "trusted-worker",
   "id": "claude-limit-forecast",
   "name": "Claude limit forecast",
-  "version": "0.6.0",
-  "description": "Weekly Claude limit in the status bar with a forecast for reset day (current pace, counted only in your working hours), plus context size and prompt-cache countdown of the session in the active worktree, with a tip on saving tokens.",
-  "author": { "name": "wielgi" },
+  "version": "0.7.0",
+  "description": "Weekly Claude limit in the status bar with a forecast for reset day (current pace, counted only in your working hours), context size and prompt-cache countdown of the session in the active worktree, and a sidebar panel listing Claude sessions from all worktrees with their context, cache expiry and a tip on saving tokens; a click switches to the worktree or to the terminal running the session.",
+  "author": {
+    "name": "wielgi"
+  },
   "repository": "https://github.com/wielgi/claude-statusline",
   "license": "MIT",
-  "engines": { "orca": ">=1.4.248" },
+  "engines": {
+    "orca": ">=1.4.248"
+  },
   "main": "orca/worker.mjs",
-  "capabilities": [{ "kind": "settings:own" }, { "kind": "workspace:read" }],
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    }
+  ],
   "contributes": {
     "statusBarItems": [
       {
@@ -28,8 +45,32 @@
         "command": "refresh"
       }
     ],
-    "commands": [{ "id": "refresh", "title": "Claude limit: refresh forecast" }],
-    "events": [{ "on": "workspace.changed" }, { "on": "workspace.created" }, { "on": "workspace.removed" }],
+    "panels": [
+      {
+        "id": "sessions",
+        "title": "Claude sessions",
+        "icon": "layers",
+        "entry": "orca/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "refresh",
+        "title": "Claude limit: refresh forecast"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
     "settings": [
       {
         "key": "showSession",
@@ -79,8 +120,16 @@
         "title": "Language",
         "type": "string",
         "default": "auto",
-        "enum": ["auto", "pl", "en"],
-        "enumLabels": ["System", "Polski", "English"]
+        "enum": [
+          "auto",
+          "pl",
+          "en"
+        ],
+        "enumLabels": [
+          "System",
+          "Polski",
+          "English"
+        ]
       },
       {
         "key": "pollMinutes",

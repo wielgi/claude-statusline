@@ -13,7 +13,8 @@ Rich statusline for [Claude Code](https://www.anthropic.com/claude-code) with:
   limit running out early
 - 📈 `claude-statusline chart` — HTML chart of logged usage (week over week + daily bars)
 - 🌳 worktree / 🌿 git branch with `+N -M` diff stats
-- 🐋 [Orca plugin](#orca-plugin) — the same weekly forecast in Orca's status bar
+- 🐋 [Orca plugin](#orca-plugin) — the same weekly forecast in Orca's status bar, plus a sidebar panel
+  with every Claude session's context and cache expiry
 
 Reads official `rate_limits`, `context_window`, `effort` and `prompt_cache` data from Claude Code's
 input JSON — no manual token-budget calibration needed. Limits Claude Code doesn't report are not shown.
@@ -73,12 +74,24 @@ The context %, like the statusline's, needs the model's window size: the termina
 it in `~/.claude/statusline/context-windows.json` the first time it sees the model (or set it in the
 plugin's settings); until then only tokens are shown.
 
+The **Claude sessions** panel in the right sidebar lists the sessions of every worktree with a model
+reply in the last 12 hours, in the order of Orca's Projects panel (Root first, then by last activity).
+Each card: session title, context % and bar, tokens, model, time of the last reply, when the cache
+expires (`cache 48m · until 13:27`, yellow in the last 5 minutes, `cache cold` after) and, when there is a
+reason, a short tip (`/compact or /clear`, `/compact or a new session`, `send now — cache expiring`).
+Click a card to go to the terminal running that session, or — for a session in Orca's chat — to its
+worktree. Orca's own chat-title calls are left out.
+
 ```bash
 orca plugin install wielgi/claude-statusline        # prints what it asks for and the --approve command
 orca plugin dev load /path/to/claude-statusline     # or from a local clone, while developing
 ```
 
-The plugin runs its own Node code (Orca's `trusted-worker`), so Orca asks you to approve it. Settings →
+The plugin runs its own Node code (Orca's `trusted-worker`), so Orca asks you to approve it. It asks to
+read your workspaces and which agent runs in which terminal (`workspace:read`, `agent:read`), and to
+switch worktrees and focus terminals from the panel (`workspace:write`, which in Orca also covers
+renaming workspaces and running its commands — the plugin only switches). It does not read terminal
+output. Settings →
 Plugins → Claude limit forecast: working hours (`8-16`), working days (`1-5`), safety margin, language,
 context item on / off, context window size,
 refresh interval, Claude config folder.

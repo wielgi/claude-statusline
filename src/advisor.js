@@ -427,26 +427,26 @@ function pickTip({ input, nowMs, weekly, lang }) {
   const cw = input.context_window || {};
   const ctxTokens = pc.recache_tokens_if_cold || cw.total_input_tokens || 0;
 
-  if (weekly && weekly.status === 'over') return { color: 'red', text: T.tipLimit };
+  if (weekly && weekly.status === 'over') return { kind: 'limit', color: 'red', text: T.tipLimit };
 
   if (pc.caching_observed) {
     const left = pc.expires_at ? pc.expires_at * 1000 - nowMs : null;
     if ((pc.warm === false || (left != null && left <= 0)) && ctxTokens >= 50_000) {
-      return { color: 'yellow', text: T.tipCold(fmtTokens(ctxTokens)) };
+      return { kind: 'cold', color: 'yellow', text: T.tipCold(fmtTokens(ctxTokens)) };
     }
     if (left != null && left > 0 && left < 5 * 60 * 1000 && ctxTokens >= 100_000) {
-      return { color: 'yellow', text: T.tipExpiring(`${Math.ceil(left / 60000)}m`, fmtTokens(ctxTokens)) };
+      return { kind: 'expiring', color: 'yellow', text: T.tipExpiring(`${Math.ceil(left / 60000)}m`, fmtTokens(ctxTokens)) };
     }
     const missAt = pc.last_miss_at ? (pc.last_miss_at > 1e12 ? pc.last_miss_at : pc.last_miss_at * 1000) : null;
     if (pc.last_miss_cause && missAt && nowMs - missAt < 10 * 60 * 1000) {
-      return { color: 'yellow', text: T.tipMiss(explainMiss(pc.last_miss_cause, T)) };
+      return { kind: 'miss', color: 'yellow', text: T.tipMiss(explainMiss(pc.last_miss_cause, T)) };
     }
   }
 
   if (ctxTokens >= 400_000 || (cw.used_percentage || 0) >= 60) {
-    return { color: 'yellow', text: T.tipBigCtx(fmtTokens(ctxTokens)) };
+    return { kind: 'bigctx', color: 'yellow', text: T.tipBigCtx(fmtTokens(ctxTokens)) };
   }
-  if (weekly && weekly.status === 'roomy' && weekly.headroom >= 2) return { color: 'green', text: T.tipRoomy };
+  if (weekly && weekly.status === 'roomy' && weekly.headroom >= 2) return { kind: 'roomy', color: 'green', text: T.tipRoomy };
   return null;
 }
 
