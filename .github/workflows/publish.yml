@@ -41,6 +41,8 @@ jobs:
           else
             echo "bumped=false" >> "$GITHUB_OUTPUT"
           fi
+          # The Orca plugin (orca-plugin.json) is released by the same vX.Y.Z tag — keep its version in step.
+          node -e "const fs=require('fs');const v=require('./package.json').version;const p='orca-plugin.json';const m=JSON.parse(fs.readFileSync(p,'utf8'));if(m.version!==v){m.version=v;fs.writeFileSync(p,JSON.stringify(m,null,2)+'\n')}"
           echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Publish
@@ -49,11 +51,11 @@ jobs:
       - name: Commit and tag the release
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          BUMPED: ${{ steps.version.outputs.bumped }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ "$BUMPED" = "true" ]; then
+          # A patch bump, or orca-plugin.json brought in step with package.json.
+          if ! git diff --quiet; then
             git commit -am "chore: release v$VERSION"
             git push origin HEAD:main
           fi

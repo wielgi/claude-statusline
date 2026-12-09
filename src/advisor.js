@@ -29,7 +29,7 @@ function detectLang() {
 
 const LANG = detectLang();
 
-const T = {
+const TEXTS = {
   pl: {
     resets: 'reset za',
     early: 'za wcześnie na prognozę',
@@ -92,7 +92,9 @@ const T = {
       compact: 'context compaction — the cache is rebuilt afterwards',
     },
   },
-}[LANG];
+};
+
+const T = TEXTS[LANG];
 
 function fmtTokens(n) {
   if (!n) return '0';
@@ -101,9 +103,9 @@ function fmtTokens(n) {
   return String(n);
 }
 
-function fmtWhen(ms) {
+function fmtWhen(ms, lang = LANG) {
   const d = new Date(ms);
-  const locale = LANG === 'pl' ? 'pl-PL' : 'en-GB';
+  const locale = lang === 'pl' ? 'pl-PL' : 'en-GB';
   const day = d.toLocaleDateString(locale, { weekday: 'short' }).replace('.', '');
   const time = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   return `${day} ${time}`;
@@ -167,10 +169,18 @@ function startOfToday(nowMs) {
 
 // --- prognoza ------------------------------------------------------------------
 
-/** Zapas (punkty %) wymagany przy danej części okna do resetu: 20 × część, min. 2. */
-function safetyMargin(leftFraction) {
-  const max = envNumber('CLAUDE_STATUSLINE_MARGIN', 20);
-  return Math.max(2, max * Math.min(1, Math.max(0, leftFraction)));
+const MIN_MARGIN = 2;
+// Ostatnia 1/7 okna (w tygodniowym: ostatni dzień) ma już tylko minimalny zapas.
+const LAST_STRETCH = 1 / 7;
+
+/**
+ * Zapas (punkty %) wymagany przy danej części okna do resetu. Błąd szacunku tempa mnoży się przez
+ * pozostały czas: tuż po resecie `max` (20 — żółto od prognozy 80%), dzień po resecie ~17 (od 83%),
+ * w połowie tygodnia ~10 (od 90%), od ostatniego dnia 2 (98% jeszcze bezpieczne). Liniowo pomiędzy.
+ */
+function safetyMargin(leftFraction, max = envNumber('CLAUDE_STATUSLINE_MARGIN', 20)) {
+  const f = Math.min(1, Math.max(0, (leftFraction - LAST_STRETCH) / (1 - LAST_STRETCH)));
+  return Math.max(MIN_MARGIN, MIN_MARGIN + (max - MIN_MARGIN) * f);
 }
 
 function envNumber(name, def) {
@@ -251,9 +261,16 @@ function addSpan(fromMs, needMs, sched) {
 }
 
 /**
- * @returns {{ color: 'red'|'yellow'|'green'|null, text: string, status: string, headroom: number|null }}
+ * `opts` nadpisuje ustawienia z env — dla hostów bez tych zmiennych (wtyczka Orca):
+ * `sched` (wynik `parseActiveSchedule` albo null = czas zegarowy), `margin` (punkty %), `lang`.
+ * @returns {{ color: 'red'|'yellow'|'green'|null, text: string, status: string, headroom: number|null,
+ *   projected?: number, exhaustAt?: number|null, today?: { used: number, budget: number },
+ *   warnAbove?: number }}
  */
-function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
+function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }, opts = {}) {
+  const lang = TEXTS[opts.lang] ? opts.lang : LANG;
+  const T = TEXTS[lang];
+  const schedule = 'sched' in opts ? opts.sched : ACTIVE;
   const left = resetsAtMs - nowMs;
   const elapsed = durationMs - left;
   const minElapsed = durationMs >= DAY ? 12 * HOUR : 30 * 60 * 1000;
@@ -263,7 +280,7 @@ function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
   // Godziny pracy tylko dla okna tygodniowego (5 h to i tak jedna sesja) i tylko, gdy od początku
   // okna jakieś już były — inaczej zużycie poza godzinami nie miałoby w czym się zmieścić.
   const windowStart = resetsAtMs - durationMs;
-  const sched = durationMs >= DAY && ACTIVE && spanMs(windowStart, nowMs, ACTIVE) > 0 ? ACTIVE : null;
+  const sched = durationMs >= DAY && schedule && spanMs(windowStart, nowMs, schedule) > 0 ? schedule : null;
   const activeLeft = spanMs(nowMs, resetsAtMs, sched);
 
   // Tempo: z historii odczytów wszystkich terminali (ostatnie 24 h, min. 6 h danych),
@@ -281,24 +298,25 @@ function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
   const allowed = activeLeft > 0 ? (100 - pct) / activeLeft : null;
   const headroom = rate > 0 && allowed != null ? allowed / rate : null;
   const exhaustAt = projected > 100 ? addSpan(nowMs, (100 - pct) / rate, sched) : null;
+  // Wymagany zapas maleje z czasem do resetu: błąd szacunku tempa mnoży się przez pozostały czas,
+  // więc 90% prognozy tuż po resecie to większe ryzyko niż te same 90% dzień przed resetem.
+  const warnAbove = 100 - safetyMargin(left / durationMs, opts.margin);
 
   if (projected > 100) {
-    parts.push(T.runsOut(fmtWhen(exhaustAt), shortDuration(resetsAtMs - exhaustAt)));
+    parts.push(T.runsOut(fmtWhen(exhaustAt, lang), shortDuration(resetsAtMs - exhaustAt)));
     parts.push(T.slow);
     color = 'red';
     status = 'over';
   } else {
-    // Wymagany zapas maleje z czasem do resetu: błąd szacunku tempa mnoży się przez pozostały czas,
-    // więc 90% prognozy tuż po resecie to większe ryzyko niż te same 90% dzień przed resetem.
-    const margin = safetyMargin(left / durationMs);
     parts.push(T.atReset(Math.round(projected)));
-    if (projected > 100 - margin) { parts.push(T.tight); status = 'tight'; }
+    if (projected > warnAbove) { parts.push(T.tight); status = 'tight'; }
     else if (headroom >= 1.5) { parts.push(T.roomy); status = 'roomy'; }
     else status = 'ok';
     color = status === 'tight' ? 'yellow' : 'green';
   }
 
   // Dzisiejsze zużycie wobec budżetu na dzień (pozostały limit z początku dnia / dni do resetu).
+  let today;
   if (durationMs >= DAY && samples && samples.length) {
     const dayStart = Math.max(startOfToday(nowMs), resetsAtMs - durationMs);
     // Punkt odniesienia: ostatni odczyt sprzed północy; okno zaczęte dziś liczy od zera.
@@ -314,11 +332,12 @@ function forecastWindow({ pct, resetsAtMs, durationMs, nowMs, samples }) {
         ? spanMs(dayStart, resetsAtMs, sched) / todayActive
         : (resetsAtMs - dayStart) / DAY);
       const budget = (100 - base) / daysLeft;
-      parts.push(T.today(round1(Math.max(0, pct - base)), round1(budget)));
+      today = { used: Math.max(0, pct - base), budget };
+      parts.push(T.today(round1(today.used), round1(budget)));
     }
   }
 
-  return { color, text: parts.join(' · '), status, headroom, projected, exhaustAt };
+  return { color, text: parts.join(' · '), status, headroom, projected, exhaustAt, today, warnAbove };
 }
 
 /**
@@ -410,7 +429,12 @@ module.exports = {
   DATA_DIR,
   LOG_FILE,
   T,
+  TEXTS,
   LANG,
+  parseActiveSchedule,
+  fmtWhen,
+  shortDuration,
+  round1,
   fmtTokens,
   loadHistory,
   saveHistory,

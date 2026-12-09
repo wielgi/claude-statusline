@@ -13,6 +13,7 @@ Rich statusline for [Claude Code](https://www.anthropic.com/claude-code) with:
   limit running out early
 - 📈 `claude-statusline chart` — HTML chart of logged usage (week over week + daily bars)
 - 🌳 worktree / 🌿 git branch with `+N -M` diff stats
+- 🐋 [Orca plugin](#orca-plugin) — the same weekly forecast in Orca's status bar
 
 Reads official `rate_limits`, `context_window`, `effort` and `prompt_cache` data from Claude Code's
 input JSON — no manual token-budget calibration needed. Limits Claude Code doesn't report are not shown.
@@ -55,11 +56,49 @@ usage outside working hours reduces what is left, but does not raise the pace �
 claude-statusline chart            # writes ~/.claude/statusline/chart.html and opens it
 ```
 
+## Orca plugin
+
+The same forecast in [Orca](https://github.com/stablyai/orca)'s status bar — e.g.
+`60% → ~87% (3.2% of 22%)`: weekly usage, forecast at reset and today's usage vs. daily budget, green /
+yellow / red as above (warning / error icon when yellow / red). Hover for the reset time, the current
+warning threshold, working hours and the source of the reading. Pressing it refreshes.
+
+```bash
+orca plugin install wielgi/claude-statusline        # prints what it asks for and the --approve command
+orca plugin dev load /path/to/claude-statusline     # or from a local clone, while developing
+```
+
+The plugin runs its own Node code (Orca's `trusted-worker`), so Orca asks you to approve it. Settings →
+Plugins → Claude limit forecast: working hours (`8-16`), working days (`1-5`), safety margin, language,
+refresh interval, Claude config folder.
+
+The repository root is the plugin (`orca-plugin.json`, worker in `orca/`); it is not part of the npm
+package. Every few minutes the worker reads the weekly limit and logs it to the same
+`~/.claude/statusline` history, so the pace counts work from terminals and Orca together. When the API
+doesn't answer it shows the last logged reading.
+
+### Where the usage comes from
+
+`GET https://api.anthropic.com/api/oauth/usage` with header `anthropic-beta: oauth-2025-04-20`, using the
+access token Claude Code keeps in `~/.claude/.credentials.json` (or `CLAUDE_CONFIG_DIR`). This is the
+endpoint Claude Code and Orca use for their own usage displays.
+
+- **Not a documented public API.** Its shape or access may change without notice; the plugin then
+  falls back to the last reading the statusline logged, and shows why in the tooltip.
+- **Read-only.** The plugin never refreshes the token: a refresh issues a new token pair and would log
+  Claude Code out. When the token has expired it waits until Claude Code refreshes it.
+- **The token stays local.** It is sent only to `api.anthropic.com`; nothing else leaves your machine.
+
+Orca limits plugin status bar items: the tooltip is one line (max 256 characters), and plugin items
+always sit in the right-hand group of the status bar.
+
 ## Releasing
 
 Every push to `main` publishes to npm (`.github/workflows/publish.yml`). If the version in
 `package.json` is not on npm yet, it is published as is — bump it yourself for a minor or major
 release. Otherwise the workflow bumps the patch version, publishes, then commits the bump and tags it.
+It keeps the version in `orca-plugin.json` in step, and the same `vX.Y.Z` tag is the Orca plugin
+release (`orca plugin install` takes the newest version tag).
 Auth is npm trusted publishing (OIDC), configured once on npmjs.com for this repository and workflow.
 
 ## Uninstall
@@ -94,7 +133,7 @@ estimate (from local transcripts) is used only when the input has no
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `CLAUDE_STATUSLINE_MARGIN` | `20` | Warning (yellow) when the forecast at reset exceeds `100 − margin × share of window left` (min 2): 20 points right after reset, ~3 a day before it. |
+| `CLAUDE_STATUSLINE_MARGIN` | `20` | Warning (yellow) when the forecast at reset gets within this many points of 100% right after reset; the margin shrinks linearly to 2 at the start of the last day (last 1/7 of the window): yellow from 80% just after reset, ~83% a day later, ~90% mid-week, 98% on the last day. |
 | `CLAUDE_STATUSLINE_TIPS` | on | `0` = hide the 💡 tip line. |
 | `CLAUDE_STATUSLINE_LANG` | system | `pl` / `en`. |
 | `CLAUDE_STATUSLINE_ACTIVE_HOURS` | off (24/7) | Working hours for the weekly forecast, local time, e.g. `8-16` or `8:30-17`. |
